@@ -35,9 +35,9 @@ h1{font-size:clamp(1.6rem,4vw,2.3rem);font-weight:800;letter-spacing:-.02em;marg
 /* The OLED mirror is the one distinctive element */
 .device{background:#10161C;border-radius:18px;padding:18px 18px 14px}
 .screen-frame{background:var(--oled-bg);border-radius:6px;padding:10px;box-shadow:inset 0 0 0 2px #1B242D}
-.screen{container-type:inline-size;display:grid;grid-template-columns:repeat(16,1fr);aspect-ratio:2/1;
+.screen{container-type:inline-size;display:grid;grid-template-columns:repeat(21,1fr);grid-template-rows:repeat(6,1fr);aspect-ratio:2/1;
   font-family:var(--pixel);color:var(--oled-fg);text-shadow:0 0 6px rgba(120,200,255,.45)}
-.screen span{display:flex;align-items:center;justify-content:center;font-size:6.2cqw;line-height:1;white-space:pre}
+.screen span{display:flex;align-items:center;justify-content:center;font-size:7cqw;line-height:1;white-space:pre}
 .device-label{display:flex;justify-content:space-between;color:#8A99A8;font-size:.82rem;margin-top:10px}
 
 .controls{margin-top:18px;display:flex;flex-direction:column;gap:12px}
@@ -54,6 +54,10 @@ h1{font-size:clamp(1.6rem,4vw,2.3rem);font-weight:800;letter-spacing:-.02em;marg
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .2s}
 .switch[aria-checked="true"]{background:var(--ok)}
 .switch[aria-checked="true"]::after{transform:translateX(24px)}
+
+.face{display:flex;align-items:center;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.face-emoji{font-size:44px;line-height:1;width:56px;text-align:center}
+.face small{color:var(--muted)}
 
 /* Conversation */
 .chat{background:var(--panel);border:1px solid var(--line);border-radius:14px;display:flex;flex-direction:column;min-height:520px}
@@ -93,9 +97,11 @@ h1{font-size:clamp(1.6rem,4vw,2.3rem);font-weight:800;letter-spacing:-.02em;marg
     <section aria-label="Device">
       <div class="device">
         <div class="screen-frame"><div class="screen" id="screen" aria-live="polite"></div></div>
-        <div class="device-label"><span>OLED mirror</span><span>16 × 8 characters</span></div>
+        <div class="device-label"><span>OLED mirror</span><span>21 × 6 characters</span></div>
       </div>
       <div class="controls">
+        <div class="face"><div class="face-emoji" id="faceEmoji" aria-hidden="true">🙂</div>
+          <div><strong>Assistant</strong><small id="faceText">Ready</small></div></div>
         <button class="btn primary" id="connect">Connect Bluetooth</button>
         <div class="relay">
           <div><strong>Light (relay)</strong><small id="relayText">Off</small></div>
@@ -132,6 +138,7 @@ const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 const CHAR_UUID    = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 let ch = null;
 let relayOn = false;
+let chatHistory = [];   // recent turns, sent with each question so follow-ups work online
 const $ = (id) => document.getElementById(id);
 
 /* ---------- Conversation log ---------- */
@@ -146,7 +153,7 @@ function log(text, kind) {
 }
 
 /* ---------- OLED mirror (same 16 x 8 wrapping as the ESP32) ---------- */
-const COLS = 16, ROWS = 8;
+const COLS = 21, ROWS = 6;
 const cells = [];
 for (let i = 0; i < COLS * ROWS; i++) { const s = document.createElement('span'); $('screen').appendChild(s); cells.push(s); }
 let mLines = [], mPage = 0, mTimer = null;
@@ -176,6 +183,26 @@ function mirror(text) {
 }
 mirror('Waiting for BLE');
 
+/* ---------- Emoji face (mirrors the face drawn on the OLED) ---------- */
+const FACES = {
+  IDLE:   { emoji: '🙂', text: 'Ready',                 device: 'HAPPY' },
+  LISTEN: { emoji: '😮', text: 'Listening',             device: 'LISTEN' },
+  THINK:  { emoji: '🤔', text: 'Thinking',              device: 'THINK' },
+  HAPPY:  { emoji: '😊', text: 'Answered',              device: null },
+  SAD:    { emoji: '😢', text: 'Something went wrong',  device: 'SAD' },
+  SLEEP:  { emoji: '😴', text: 'Sleeping',              device: null }
+};
+let faceName = 'IDLE', faceTimer = null, sleepTimer = null;
+function setFace(name) {
+  const f = FACES[name]; faceName = name;
+  $('faceEmoji').textContent = f.emoji;
+  $('faceText').textContent = f.text;
+  if (f.device && ch) send('CMD:FACE:' + f.device);
+  clearTimeout(faceTimer); clearTimeout(sleepTimer);
+  if (name === 'SAD') faceTimer = setTimeout(() => setFace('IDLE'), 5000);
+  if (name === 'HAPPY' || name === 'IDLE') sleepTimer = setTimeout(() => setFace('SLEEP'), 60000);
+}
+
 /* ---------- Bluetooth ---------- */
 function setConnected(on) {
   $('btChip').classList.toggle('on', on);
@@ -196,7 +223,13 @@ $('connect').onclick = async () => {
   } catch (err) { log('Bluetooth error: ' + err.message, 'err'); }
 };
 
-async function send(text) {
+let sendChain = Promise.resolve();
+function send(text) {            // one write at a time: Bluetooth rejects overlapping writes
+  const job = sendChain.then(() => rawSend(text));
+  sendChain = job.catch(() => {});
+  return job;
+}
+async function rawSend(text) {
   if (!ch) { log('Not connected. Click Connect Bluetooth first.', 'err'); return false; }
   try {
     const data = new TextEncoder().encode(text + '\n');
@@ -229,6 +262,7 @@ function parseRelayCommand(t) {
 function speak(text) { speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }
 
 async function deliver(answer, spoken) {
+  setFace('HAPPY');
   log(answer, 'bot');
   mirror(answer);
   speak(spoken || answer);
@@ -237,6 +271,7 @@ async function deliver(answer, spoken) {
 
 async function handleQuestion(question) {
   log(question, 'you');
+  setFace('THINK');
   const t = question.toLowerCase();
 
   const relayCmd = parseRelayCommand(t);
@@ -244,6 +279,7 @@ async function handleQuestion(question) {
     const say = relayCmd === 'TOGGLE' ? 'Toggling the relay' : 'Turning ' + relayCmd.toLowerCase();
     log(say, 'bot'); speak(say);
     await setRelay(relayCmd);
+    setFace('HAPPY');
     return;
   }
   if (t.includes('what time')) return deliver(new Date().toLocaleTimeString(), null);
@@ -251,12 +287,14 @@ async function handleQuestion(question) {
 
   const thinking = log('Thinking…', 'sys');
   try {
-    const r = await fetch('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) });
+    const r = await fetch('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question, history: chatHistory }) });
     const data = await r.json();
     thinking.remove();
-    if (!r.ok) { log('Server error: ' + data.error, 'err'); return; }
+    if (!r.ok) { log('Server error: ' + data.error, 'err'); setFace('SAD'); return; }
+    chatHistory.push({ role: 'user', content: question }, { role: 'assistant', content: data.spoken });
+    chatHistory = chatHistory.slice(-8);
     deliver(data.answer, data.spoken);
-  } catch (err) { thinking.remove(); log('Request failed: ' + err.message, 'err'); }
+  } catch (err) { thinking.remove(); log('Request failed: ' + err.message, 'err'); setFace('SAD'); }
 }
 
 /* ---------- Typed input ---------- */
@@ -278,10 +316,10 @@ if (!SR) {
 } else {
   const rec = new SR();
   rec.lang = 'en-US';
-  rec.onstart = () => { $('talk').classList.add('listening'); mirror('Listening...'); };
-  rec.onend = () => $('talk').classList.remove('listening');
+  rec.onstart = () => { $('talk').classList.add('listening'); mirror('Listening...'); setFace('LISTEN'); };
+  rec.onend = () => { $('talk').classList.remove('listening'); if (faceName === 'LISTEN') setFace('IDLE'); };
   rec.onresult = (e) => handleQuestion(e.results[0][0].transcript);
-  rec.onerror = (e) => log('Voice error: ' + e.error, 'err');
+  rec.onerror = (e) => { log('Voice error: ' + e.error, 'err'); setFace('SAD'); };
   $('talk').onclick = () => { try { rec.start(); } catch (err) { log('Could not start: ' + err.message, 'err'); } };
 }
 

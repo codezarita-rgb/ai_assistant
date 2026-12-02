@@ -1,0 +1,12 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+  [build.environment]
+    NODE_VERSION = "20"
+
+# Keeps the page unchanged: fetch('/ask') is routed to the serverless function
+[[redirects]]
+  from = "/ask"
+  to = "/.netlify/functions/ask"
+  status = 200
