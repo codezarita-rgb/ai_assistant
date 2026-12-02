@@ -1,7 +1,7 @@
 // Netlify serverless version of the /ask endpoint from server.js.
 // The key comes from the GROQ_API_KEY environment variable set in the Netlify dashboard.
 
-const MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+const MODELS = ['canopylabs/orpheus-v1-english', 'allam-2-7b', 'meta-llama/llama-prompt-guard-2-22m', 'openai/gpt-oss-safeguard-20b'];
 
 const SYSTEM = `You are a voice assistant shown on a tiny OLED screen.
 Answer in plain text only, in under 100 characters when possible and never more than 200.
